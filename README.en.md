@@ -1,0 +1,126 @@
+# CodeBurn Local (`local-codeburn`)
+
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
+
+[简体中文](README.md)
+
+A 100% local, offline, zero-dependency AI token & cost telemetry suite bound strictly to `127.0.0.1`.
+
+One shared SQLite-cached Python engine powers three interfaces:
+- **Native macOS Menu Bar App (`CodeBurnBar`)**: SwiftUI + AppKit Liquid Glass popover displaying today / 7d / month / all-time usage, per-agent subscription quotas, per-model breakdown, and an interactive activity heatmap.
+- **Web Dashboard & Antigravity Side Panel**: Overview, per-model table, trends, daily drill-down, CSV/JSON export, and custom pricing editor.
+- **CLI & SwiftBar Output**: Direct JSON snapshots, quota JSON, or SwiftBar output from `src/engine.py`.
+
+---
+
+## Supported Local Data Sources
+
+All logs are read locally in read-only mode. No prompts, transcripts, or telemetry ever leave your machine.
+
+| Tool | Local Log Path | Notes |
+| --- | --- | --- |
+| **Antigravity** | `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl` | Tracks input/cache-read/output tokens per model; optionally reads `agy-statusline` quota samples |
+| **Claude Code** | `~/.claude/projects/**/*.jsonl` | Main + subagent logs, optional `cc-switch` deleted-session recovery, and Claude subscription window status |
+| **Codex** | `~/.codex/sessions/**/*.jsonl(.zst)`, `~/.codex/archived_sessions/` | Supports `.jsonl` & `.jsonl.zst` (requires `zstd`), `state_5.sqlite` recovery, and latest 7d rate-limit snapshot |
+| **WorkBuddy** | `~/.workbuddy/projects/**/*.jsonl` | Main + subagent logs with configurable monthly budget progress in the menu bar |
+
+---
+
+## Highlights
+
+- **Zero external Python dependencies**: Uses only the Python standard library (`http.server`, `sqlite3`, `json`, etc.).
+- **Incremental SQLite WAL cache**: Caches parsed file summaries by `(mtime, size)` at `~/Library/Caches/CodeBurn/local-codeburn-v1.sqlite` (~20–50ms warm refresh, background history backfill).
+- **Per-model cost estimation**: Reads `~/.cache/codeburn/litellm-pricing.json` if present, falls back to built-in model rates, and supports per-model overrides (`custom_pricing`) in Settings.
+- **Per-agent quota grid**: 2×2 menu bar card tracking Antigravity (7d/3P), Claude (5h/7d), Codex (7d), and WorkBuddy monthly budget.
+- **Dynamic contribution heatmap**: Starts automatically from your earliest tracked active day (capped at 53 weeks), with per-day hover breakdown and click-through to the Web dashboard.
+- **Works with or without Antigravity**: Runs as an Antigravity `AUX_PANE` sidecar plugin or as a standalone local HTTP server; `CodeBurnBar` automatically falls back to direct `engine.py` execution when the sidecar is not running.
+
+---
+
+## Requirements
+
+- **Backend & Web Dashboard**: Python 3.10+ (stdlib only)
+- **Codex `.jsonl.zst` archives (optional)**: `brew install zstd`
+- **Native `CodeBurnBar` menu bar app (optional)**: macOS 26+ (`NSGlassEffectView`) and Xcode Command Line Tools (`xcode-select --install`)
+
+---
+
+## Quick Install
+
+```bash
+git clone https://github.com/KaiSheKer/local-codeburn.git
+cd local-codeburn
+./scripts/install.sh
+```
+
+By default `install.sh`:
+1. Installs the plugin and web assets into `~/.gemini/config/plugins/local-codeburn/`
+2. Compiles `menubar/CodeBurnBar.swift` into `CodeBurnBar.app` via `scripts/build-menubar.sh` and ad-hoc signs it
+3. Installs and starts `~/Library/LaunchAgents/com.local.codeburn-menubar.plist`
+
+Optional flags:
+
+```bash
+# Install Antigravity plugin & Web dashboard only (skip native menu bar build)
+./scripts/install.sh --plugin-only
+
+# Build CodeBurnBar.app without registering a LaunchAgent
+./scripts/install.sh --no-launchagent
+```
+
+---
+
+## Standalone Web Dashboard
+
+You can run the local web dashboard independently without Antigravity:
+
+```bash
+python3 ~/.gemini/config/plugins/local-codeburn/src/server.py --port 47829
+```
+
+Then open `http://127.0.0.1:47829/` in your browser.
+
+---
+
+## CLI Usage
+
+```bash
+# JSON snapshot (range: today | 7d | month | 30d | 90d | all)
+python3 src/engine.py --json --range today
+
+# Filter by tool (all | antigravity | claude_code | codex | workbuddy)
+python3 src/engine.py --json --range month --tool codex
+
+# Compact menubar payload JSON
+python3 src/engine.py --menubar-json
+
+# Fast per-agent quotas JSON only
+python3 src/engine.py --quotas-json
+
+# Rebuild SQLite cache from scratch
+python3 src/engine.py --json --range month --rebuild-cache
+```
+
+Build only the menu bar app:
+
+```bash
+./scripts/build-menubar.sh
+```
+
+---
+
+## Uninstall
+
+```bash
+# Stop CodeBurnBar and remove plugin files (keeps config & cache)
+./scripts/uninstall.sh
+
+# Remove everything including local config & SQLite cache
+./scripts/uninstall.sh --purge
+```
+
+---
+
+## License
+
+[MITNC-1.1 (MIT + No Capture License)](LICENSE) — Source-Available (`SPDX-License-Identifier: LicenseRef-MITNC-1.1`)

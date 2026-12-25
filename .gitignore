@@ -1,0 +1,23 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+
+# Compiled macOS app bundle (built via scripts/build-menubar.sh)
+menubar/CodeBurnBar.app/
+*.dSYM/
+*.o
+
+# Local caches, logs, runtime state
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.log
+runtime.json
+.env

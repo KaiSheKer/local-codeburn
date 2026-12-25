@@ -1,0 +1,21 @@
+{
+  "command": "../../bin/codeburn-sidecar",
+  "args": [],
+  "restart_policy": "always",
+  "display_name": "CodeBurn Local",
+  "description": "100% local global AI token & cost telemetry by model and tool (Antigravity, Claude Code, Codex, WorkBuddy).",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "CodeBurn Local",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "CodeBurn Local"
+      }
+    ]
+  }
+}

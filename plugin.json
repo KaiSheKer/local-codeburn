@@ -1,0 +1,12 @@
+{
+  "name": "local-codeburn",
+  "displayName": "CodeBurn Local",
+  "version": "1.0.0",
+  "description": "100% local multi-tool AI usage & per-model cost telemetry across Antigravity, Claude Code, Codex, and WorkBuddy (side panel, chat input bar, and macOS SwiftBar).",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开右侧 CodeBurn Local 面板查看全局分模型用量",
+    "查看今天和本月各模型 Token 与折算花费排行",
+    "按工具对比 Antigravity、Claude Code、Codex 与 WorkBuddy 用量"
+  ]
+}
