@@ -164,6 +164,16 @@ local-codeburn/
 
 ---
 
+## 致谢与参考
+
+本项目在设计与实现过程中受到以下开源项目的直接启发，特此致谢：
+
+- **[BlueOcean223/agy-statusline](https://github.com/BlueOcean223/agy-statusline)**：本项目的 Antigravity 插件结构（`sidecar.json` + `AUX_PANE` 侧栏 Web 看板）与本地 CDP 输入框状态栏思路源自该项目；Antigravity 订阅额度卡片也支持直接读取其写入的本地额度采样文件（`quota-samples.json`）。
+- **[getagentseal/codeburn](https://github.com/getagentseal/codeburn)**（原 `agentseal/codeburn`）：本地跨工具 AI Token 统计与分模型花费折算的产品形态与命名灵感来源，本项目兼容其本地单价缓存（`~/.cache/codeburn/litellm-pricing.json`）并与 CLI 互补使用。
+- **[the-shop/mitnc](https://github.com/the-shop/mitnc)**：提供本项目使用的 `MITNC-1.1`（MIT + No Capture）协议文本。
+
+---
+
 ## License
 
 [MITNC-1.1 (MIT + No Capture License)](LICENSE) — Source-Available (`SPDX-License-Identifier: LicenseRef-MITNC-1.1`)

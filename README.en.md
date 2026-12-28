@@ -121,6 +121,16 @@ Build only the menu bar app:
 
 ---
 
+## Acknowledgements
+
+This project was directly inspired by the following open-source projects:
+
+- **[BlueOcean223/agy-statusline](https://github.com/BlueOcean223/agy-statusline)**: Inspired the Antigravity sidecar plugin architecture (`sidecar.json` + `AUX_PANE` web dashboard) and local CDP chat-bar injection; the Antigravity quota card also integrates with its local `quota-samples.json` output when installed.
+- **[getagentseal/codeburn](https://github.com/getagentseal/codeburn)** (formerly `agentseal/codeburn`): Inspired the local multi-tool AI token & cost telemetry workflow and name; this project stays compatible with its local LiteLLM pricing cache (`~/.cache/codeburn/litellm-pricing.json`).
+- **[the-shop/mitnc](https://github.com/the-shop/mitnc)**: Author of the `MITNC-1.1` (MIT + No Capture) license used by this repository.
+
+---
+
 ## License
 
 [MITNC-1.1 (MIT + No Capture License)](LICENSE) — Source-Available (`SPDX-License-Identifier: LicenseRef-MITNC-1.1`)
