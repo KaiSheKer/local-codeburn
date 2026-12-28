@@ -20,19 +20,43 @@ import argparse
 from collections import defaultdict
 import csv
 from datetime import date, datetime, timedelta
+import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import re
+import socket
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
 from typing import Any
+import uuid
 
-from config import load_config, read_runtime_state
+try:
+    from config import IMPORTS_DIR, load_config, read_runtime_state
+except ImportError:
+    IMPORTS_DIR = Path.home() / ".gemini" / "antigravity" / "plugin_data" / "local-codeburn" / "imports"
+
+    def load_config() -> dict[str, Any]:
+        return {
+            "enabled_tools": {
+                "claude_code": True,
+                "codex": True,
+                "antigravity": True,
+                "workbuddy": True,
+            },
+            "recover_deleted": True,
+            "backfill_history": True,
+            "backfill_days": 365,
+            "custom_pricing": {},
+            "budgets": {},
+        }
+
+    def read_runtime_state() -> dict[str, Any]:
+        return {}
 
 HOME = Path.home()
 CACHE_DIR = HOME / "Library" / "Caches" / "CodeBurn"
@@ -988,17 +1012,307 @@ class CacheStore:
             conn.commit()
 
 
+SNAPSHOT_SCHEMA = "codeburn-device-snapshot-v1"
+VALID_SNAPSHOT_TOOLS = ("antigravity", "claude_code", "codex", "workbuddy")
+_DEVICE_IDENTITY_CACHE: tuple[str, str] | None = None
+
+
+def get_device_identity() -> tuple[str, str]:
+    """Return a stable, privacy-preserving (device_id, device_name) pair for this machine."""
+    global _DEVICE_IDENTITY_CACHE
+    if _DEVICE_IDENTITY_CACHE is not None:
+        return _DEVICE_IDENTITY_CACHE
+
+    raw_uid = ""
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.check_output(
+                ["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=2.0,
+            )
+            m = re.search(r'"IOPlatformUUID"\s*=\s*"([^"]+)"', out)
+            if m:
+                raw_uid = m.group(1).strip()
+        except Exception:
+            pass
+
+    hostname = (socket.gethostname() or "mac").strip()
+    if hostname.endswith(".local"):
+        hostname = hostname[:-6]
+
+    friendly_name = hostname
+    if sys.platform == "darwin":
+        try:
+            cn = subprocess.check_output(
+                ["/usr/sbin/scutil", "--get", "ComputerName"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=2.0,
+            ).strip()
+            if cn:
+                friendly_name = cn
+        except Exception:
+            pass
+
+    if not raw_uid:
+        raw_uid = f"{uuid.getnode()}:{hostname}"
+    device_id = hashlib.sha256(f"local-codeburn:{raw_uid}".encode("utf-8")).hexdigest()[:16]
+    _DEVICE_IDENTITY_CACHE = (device_id, friendly_name or "mac")
+    return _DEVICE_IDENTITY_CACHE
+
+
+def _safe_snapshot_stem(name: str, device_id: str) -> str:
+    cleaned = re.sub(r"[^\w\-.]+", "-", (name or "").strip(), flags=re.UNICODE).strip("-.")
+    if not cleaned:
+        cleaned = f"device-{device_id[:8]}"
+    return cleaned[:64]
+
+
+def _parse_snapshot_file(fp: Path) -> dict[str, Any] | None:
+    try:
+        raw = json.loads(fp.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(raw, dict) or raw.get("schema") != SNAPSHOT_SCHEMA:
+        return None
+    rows = raw.get("rows")
+    if not isinstance(rows, list):
+        return None
+
+    clean_rows: list[tuple[str, str, str, int, int, int, int, int]] = []
+    days_seen: set[str] = set()
+    total_tokens = 0
+    total_calls = 0
+
+    for item in rows:
+        if not isinstance(item, (list, tuple)) or len(item) < 8:
+            continue
+        day = str(item[0] or "").strip()
+        tool = str(item[1] or "").strip()
+        model = str(item[2] or "").strip() or "unknown"
+        if len(day) != 10 or tool not in VALID_SNAPSHOT_TOOLS:
+            continue
+        try:
+            calls = max(0, int(item[3] or 0))
+            in_new = max(0, int(item[4] or 0))
+            cw = max(0, int(item[5] or 0))
+            cr = max(0, int(item[6] or 0))
+            out = max(0, int(item[7] or 0))
+        except Exception:
+            continue
+        tot = in_new + cw + cr + out
+        if tot <= 0 and calls <= 0:
+            continue
+        clean_rows.append((day, tool, model, calls, in_new, cw, cr, out))
+        days_seen.add(day)
+        total_tokens += tot
+        total_calls += calls
+
+    device_id = str(raw.get("device_id") or "").strip() or f"file:{fp.stem}"
+    device_name = str(raw.get("device_name") or "").strip() or fp.stem
+    exported_at = str(raw.get("exported_at") or "").strip()
+    try:
+        mtime = fp.stat().st_mtime
+    except Exception:
+        mtime = 0.0
+    sorted_days = sorted(days_seen)
+    return {
+        "file": fp.name,
+        "path": str(fp),
+        "device_id": device_id,
+        "device_name": device_name,
+        "exported_at": exported_at,
+        "mtime": mtime,
+        "date_range": [sorted_days[0], sorted_days[-1]] if sorted_days else [],
+        "days": len(days_seen),
+        "calls": total_calls,
+        "total_tokens": total_tokens,
+        "rows": clean_rows,
+    }
+
+
+def load_imported_snapshots(
+    imports_dir: Path | None = None,
+    local_device_id: str | None = None,
+) -> tuple[list[tuple[str, str, str, int, int, int, int, int]], list[dict[str, Any]]]:
+    """Load external device snapshots from imports/*.json with self-skip and per-device dedupe."""
+    target_dir = imports_dir if imports_dir is not None else IMPORTS_DIR
+    if not target_dir.exists() or not target_dir.is_dir():
+        return [], []
+
+    if local_device_id is None:
+        local_device_id = get_device_identity()[0]
+
+    by_device: dict[str, dict[str, Any]] = {}
+    for fp in sorted(target_dir.glob("*.json")):
+        if not fp.is_file():
+            continue
+        parsed = _parse_snapshot_file(fp)
+        if not parsed:
+            continue
+        dev_id = parsed["device_id"]
+        if local_device_id and dev_id == local_device_id:
+            continue
+        prev = by_device.get(dev_id)
+        if prev is None or (parsed["exported_at"], parsed["mtime"]) > (prev["exported_at"], prev["mtime"]):
+            by_device[dev_id] = parsed
+
+    merged_rows: list[tuple[str, str, str, int, int, int, int, int]] = []
+    meta_list: list[dict[str, Any]] = []
+    for dev_id in sorted(by_device.keys()):
+        ent = by_device[dev_id]
+        merged_rows.extend(ent["rows"])
+        meta_list.append(
+            {
+                "device_id": ent["device_id"],
+                "device_name": ent["device_name"],
+                "file": ent["file"],
+                "exported_at": ent["exported_at"],
+                "date_range": ent["date_range"],
+                "days": ent["days"],
+                "rows": len(ent["rows"]),
+                "calls": ent["calls"],
+                "total_tokens": ent["total_tokens"],
+            }
+        )
+    return merged_rows, meta_list
+
+
+def import_device_snapshot_file(
+    src_path: Path,
+    imports_dir: Path | None = None,
+    force_self: bool = False,
+) -> dict[str, Any]:
+    """Validate and install a device snapshot JSON into imports/, replacing any older copy of that device."""
+    src = Path(src_path).expanduser().resolve()
+    if not src.is_file():
+        raise FileNotFoundError(f"Snapshot file not found: {src}")
+
+    parsed = _parse_snapshot_file(src)
+    if not parsed:
+        raise ValueError(f"Invalid snapshot file (expected schema {SNAPSHOT_SCHEMA}): {src}")
+
+    local_id, _ = get_device_identity()
+    if not force_self and parsed["device_id"] == local_id:
+        raise ValueError(
+            f"Refusing to import snapshot exported from this same Mac "
+            f"(device_id={local_id}, name={parsed['device_name']}) to avoid double counting."
+        )
+
+    target_dir = imports_dir if imports_dir is not None else IMPORTS_DIR
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    # Remove older snapshot files from the same device_id to avoid stale duplicates
+    replaced: list[str] = []
+    for existing in sorted(target_dir.glob("*.json")):
+        if not existing.is_file():
+            continue
+        prev = _parse_snapshot_file(existing)
+        if prev and prev["device_id"] == parsed["device_id"]:
+            try:
+                existing.unlink()
+                replaced.append(existing.name)
+            except OSError:
+                pass
+
+    stem = _safe_snapshot_stem(parsed["device_name"], parsed["device_id"])
+    dest = target_dir / f"{stem}.json"
+    # If another different device already owns that exact filename, disambiguate with device_id suffix
+    if dest.exists():
+        other = _parse_snapshot_file(dest)
+        if other and other["device_id"] != parsed["device_id"]:
+            dest = target_dir / f"{stem}-{parsed['device_id'][:6]}.json"
+
+    tmp = dest.with_suffix(".json.tmp")
+    tmp.write_bytes(src.read_bytes())
+    os.replace(tmp, dest)
+
+    return {
+        "device_id": parsed["device_id"],
+        "device_name": parsed["device_name"],
+        "dest": str(dest),
+        "file": dest.name,
+        "replaced": replaced,
+        "exported_at": parsed["exported_at"],
+        "date_range": parsed["date_range"],
+        "days": parsed["days"],
+        "rows": len(parsed["rows"]),
+        "calls": parsed["calls"],
+        "total_tokens": parsed["total_tokens"],
+    }
+
+
+def list_imported_snapshots(imports_dir: Path | None = None) -> list[dict[str, Any]]:
+    target_dir = imports_dir if imports_dir is not None else IMPORTS_DIR
+    if not target_dir.exists() or not target_dir.is_dir():
+        return []
+    local_id, _ = get_device_identity()
+    out: list[dict[str, Any]] = []
+    for fp in sorted(target_dir.glob("*.json")):
+        if not fp.is_file():
+            continue
+        parsed = _parse_snapshot_file(fp)
+        if not parsed:
+            continue
+        out.append(
+            {
+                "device_id": parsed["device_id"],
+                "device_name": parsed["device_name"],
+                "file": parsed["file"],
+                "exported_at": parsed["exported_at"],
+                "date_range": parsed["date_range"],
+                "days": parsed["days"],
+                "rows": len(parsed["rows"]),
+                "calls": parsed["calls"],
+                "total_tokens": parsed["total_tokens"],
+                "skipped_self": parsed["device_id"] == local_id,
+            }
+        )
+    return out
+
+
+def remove_imported_snapshot(target: str, imports_dir: Path | None = None) -> list[str]:
+    target_dir = imports_dir if imports_dir is not None else IMPORTS_DIR
+    if not target_dir.exists() or not target_dir.is_dir():
+        return []
+    needle = (target or "").strip().lower()
+    if not needle:
+        return []
+    removed: list[str] = []
+    for fp in sorted(target_dir.glob("*.json")):
+        if not fp.is_file():
+            continue
+        parsed = _parse_snapshot_file(fp)
+        candidates = {fp.name.lower(), fp.stem.lower()}
+        if parsed:
+            candidates.add(parsed["device_name"].lower())
+            candidates.add(parsed["device_id"].lower())
+        if needle in candidates:
+            try:
+                fp.unlink()
+                removed.append(fp.name)
+            except OSError:
+                pass
+    return removed
+
+
 # ============================================================
 # Multi-Dimensional Usage Engine
 # ============================================================
 class UsageEngine:
-    def __init__(self) -> None:
+    def __init__(self, imports_dir: Path | None = None) -> None:
         self.store = CacheStore()
+        self.imports_dir = imports_dir
         self.lock = threading.RLock()
         self._mem_cache: dict[str, tuple[str, int, int, Any]] = {}
         self._loaded_tz: int | None = None
-        # Aggregated raw cube: (day, tool, model) -> [calls, in_new, cw, cr, out]
+        # Local-only raw cube (excludes imported external devices to prevent export loops)
+        self.local_cube: dict[tuple[str, str, str], list[int]] = {}
+        # Merged global raw cube: (day, tool, model) -> [calls, in_new, cw, cr, out]
         self.cube: dict[tuple[str, str, str], list[int]] = {}
+        self.imported_devices: list[dict[str, Any]] = []
         self.last_refresh_ts: float = 0.0
         self.last_elapsed_sec: float = 0.0
         self.meta: dict[str, Any] = {
@@ -1006,6 +1320,8 @@ class UsageEngine:
             "cache_misses": 0,
             "cached_files": 0,
             "recovered_rows": 0,
+            "imported_devices": 0,
+            "imported_device_names": [],
             "backfill_state": "idle",
             "backfill_done": 0,
             "backfill_total": 0,
@@ -1125,6 +1441,8 @@ class UsageEngine:
                 "cache_misses": len(upsert_rows),
                 "cached_files": len(self._mem_cache),
                 "recovered_rows": len(extras),
+                "imported_devices": len(self.imported_devices),
+                "imported_device_names": [d["device_name"] for d in self.imported_devices],
                 "backfill_state": "running" if to_backfill else "done",
                 "backfill_done": max(0, len(all_found) - len(to_backfill)),
                 "backfill_total": len(all_found),
@@ -1170,20 +1488,32 @@ class UsageEngine:
             rem = len(self._pending_backfill)
             tot = int(self.meta.get("backfill_total") or len(self._mem_cache))
             self.meta["cached_files"] = len(self._mem_cache)
+            self.meta["imported_devices"] = len(self.imported_devices)
+            self.meta["imported_device_names"] = [d["device_name"] for d in self.imported_devices]
             self.meta["backfill_done"] = max(0, tot - rem)
             self.meta["backfill_state"] = "running" if rem > 0 else "done"
         return len(upsert_rows)
 
     def _rebuild_cube_locked(self, extras: list[tuple[str, str, str, int, int, int, int, int]]) -> None:
-        cube: dict[tuple[str, str, str], list[int]] = {}
+        local_cube: dict[tuple[str, str, str], list[int]] = {}
 
-        def add(day: str, tool: str, model: str, calls: int, in_new: int, cw: int, cr: int, out: int) -> None:
+        def add_to(
+            target: dict[tuple[str, str, str], list[int]],
+            day: str,
+            tool: str,
+            model: str,
+            calls: int,
+            in_new: int,
+            cw: int,
+            cr: int,
+            out: int,
+        ) -> None:
             if model == "<synthetic>" and in_new == 0 and cw == 0 and cr == 0 and out == 0:
                 return
             k = (day, tool, model)
-            slot = cube.get(k)
+            slot = target.get(k)
             if slot is None:
-                cube[k] = [calls, in_new, cw, cr, out]
+                target[k] = [calls, in_new, cw, cr, out]
             else:
                 slot[0] += calls
                 slot[1] += in_new
@@ -1216,16 +1546,83 @@ class UsageEngine:
                     if "\t" not in k_dm or not isinstance(vals, list) or len(vals) < 5:
                         continue
                     day, model = k_dm.split("\t", 1)
-                    add(day, kind, model, vals[0], vals[1], vals[2], vals[3], vals[4])
+                    add_to(local_cube, day, kind, model, vals[0], vals[1], vals[2], vals[3], vals[4])
 
         for r in list(global_claude.values()) + claude_no_key:
             _, day, model, in_new, cw, cr, out = r
-            add(day, "claude_code", model, 1, in_new, cw, cr, out)
+            add_to(local_cube, day, "claude_code", model, 1, in_new, cw, cr, out)
 
         for tool, day, model, calls, in_new, cw, cr, out in extras:
-            add(day, tool, model, calls, in_new, cw, cr, out)
+            add_to(local_cube, day, tool, model, calls, in_new, cw, cr, out)
 
-        self.cube = cube
+        # Merge external device snapshots from imports/*.json into unified cube
+        merged_cube: dict[tuple[str, str, str], list[int]] = {k: list(v) for k, v in local_cube.items()}
+        imp_rows, imp_meta = load_imported_snapshots(imports_dir=self.imports_dir)
+        for day, tool, model, calls, in_new, cw, cr, out in imp_rows:
+            add_to(merged_cube, day, tool, model, calls, in_new, cw, cr, out)
+
+        self.local_cube = local_cube
+        self.imported_devices = imp_meta
+        self.cube = merged_cube
+
+    def export_device_snapshot(
+        self,
+        cfg: dict[str, Any] | None = None,
+        device_name: str | None = None,
+        rebuild: bool = False,
+    ) -> dict[str, Any]:
+        """Scan all local history synchronously and return a local-only device snapshot (no imports)."""
+        base_cfg = dict(cfg if cfg is not None else load_config())
+        base_cfg["backfill_history"] = True
+        base_cfg["backfill_days"] = max(3650, int(base_cfg.get("backfill_days") or 365))
+        self.refresh(cfg=base_cfg, rebuild=rebuild, recent_days=3650)
+        while True:
+            n = self.backfill_batch(batch_size=200, cfg=base_cfg)
+            if n <= 0:
+                break
+
+        dev_id, auto_name = get_device_identity()
+        chosen_name = (device_name or "").strip() or auto_name
+        local_tz = get_local_tz()
+        now_local = datetime.now(local_tz)
+        tz_offset = int(now_local.utcoffset().total_seconds())
+
+        rows: list[list[Any]] = []
+        days_seen: set[str] = set()
+        total_tokens = 0
+        total_calls = 0
+        by_tool: dict[str, int] = defaultdict(int)
+
+        with self.lock:
+            items = sorted(self.local_cube.items(), key=lambda kv: kv[0])
+        for (day, tool, model), vals in items:
+            calls, in_new, cw, cr, out = vals
+            tot = in_new + cw + cr + out
+            if tot <= 0 and calls <= 0:
+                continue
+            rows.append([day, tool, model, calls, in_new, cw, cr, out])
+            days_seen.add(day)
+            total_tokens += tot
+            total_calls += calls
+            by_tool[tool] += tot
+
+        sorted_days = sorted(days_seen)
+        return {
+            "schema": SNAPSHOT_SCHEMA,
+            "device_id": dev_id,
+            "device_name": chosen_name,
+            "exported_at": now_local.isoformat(timespec="seconds"),
+            "tz_offset_sec": tz_offset,
+            "date_range": [sorted_days[0], sorted_days[-1]] if sorted_days else [],
+            "summary": {
+                "days": len(days_seen),
+                "rows": len(rows),
+                "calls": total_calls,
+                "total_tokens": total_tokens,
+                "by_tool": dict(sorted(by_tool.items(), key=lambda kv: kv[1], reverse=True)),
+            },
+            "rows": rows,
+        }
 
     # --------------------------------------------------------
     # Query / Snapshot Builders
@@ -2423,6 +2820,26 @@ def main() -> None:
     parser.add_argument("--range", default="today", help="Range: today|7d|month|30d|90d|all")
     parser.add_argument("--tool", default="all", help="Tool filter: all|antigravity|claude_code|codex|workbuddy")
     parser.add_argument("--rebuild-cache", action="store_true", help="Clear cache and rescan")
+    parser.add_argument(
+        "--export-device",
+        action="store_true",
+        help="Export this machine's local usage history as a compact JSON snapshot (no chat text)",
+    )
+    parser.add_argument(
+        "-o",
+        "--output",
+        default="",
+        help="Output path for --export-device (default: ./codeburn-<device>-<date>.json; '-' for stdout)",
+    )
+    parser.add_argument("--device-name", default="", help="Custom device name label for --export-device")
+    parser.add_argument(
+        "--import-device",
+        nargs="+",
+        metavar="FILE",
+        help="Import one or more device snapshot JSON files into local imports/ (auto-replaces same device)",
+    )
+    parser.add_argument("--list-imports", action="store_true", help="List imported external device snapshots")
+    parser.add_argument("--remove-import", metavar="NAME", help="Remove an imported device snapshot by name/file/id")
     args = parser.parse_args()
 
     cfg = load_config()
@@ -2433,6 +2850,81 @@ def main() -> None:
                 ensure_ascii=False,
             )
         )
+        return
+
+    if args.list_imports:
+        items = list_imported_snapshots()
+        if not items:
+            print(f"当前暂无导入的外部设备快照（目录：{IMPORTS_DIR}）")
+            return
+        print(f"已导入 {len(items)} 份设备快照（目录：{IMPORTS_DIR}）：")
+        for it in items:
+            dr = f"{it['date_range'][0]} ~ {it['date_range'][1]}" if len(it["date_range"]) == 2 else "无数据"
+            flag = " [本机·已跳过]" if it["skipped_self"] else ""
+            print(
+                f"  - {it['device_name']} ({it['file']}){flag} | "
+                f"{dr} ({it['days']}天) | {fmt_tokens(it['total_tokens'])} tokens | "
+                f"导出于 {it['exported_at']}"
+            )
+        return
+
+    if args.remove_import:
+        removed = remove_imported_snapshot(args.remove_import)
+        if not removed:
+            print(f"未找到匹配的导入快照：{args.remove_import}", file=sys.stderr)
+            sys.exit(1)
+        print(f"已移除：{', '.join(removed)}（运行中的看板将在 15 秒内自动刷新）")
+        return
+
+    if args.import_device:
+        exit_code = 0
+        for raw_fp in args.import_device:
+            try:
+                res = import_device_snapshot_file(Path(raw_fp))
+                dr = f"{res['date_range'][0]} ~ {res['date_range'][1]}" if len(res["date_range"]) == 2 else "无数据"
+                rep_note = f"（已覆盖旧快照：{', '.join(res['replaced'])}）" if res["replaced"] else ""
+                print(
+                    f"已导入 [{res['device_name']}] -> {res['dest']}{rep_note}\n"
+                    f"  范围：{dr}（{res['days']} 天，{res['rows']} 条聚合记录，{fmt_tokens(res['total_tokens'])} tokens）"
+                )
+            except Exception as exc:
+                print(f"导入失败 ({raw_fp}): {exc}", file=sys.stderr)
+                exit_code = 1
+        if exit_code == 0:
+            print("运行中的菜单栏与 Web 看板将在 15–30 秒内自动合并生效。")
+        sys.exit(exit_code)
+
+    if args.export_device:
+        eng = UsageEngine()
+        snap = eng.export_device_snapshot(cfg=cfg, device_name=args.device_name or None, rebuild=args.rebuild_cache)
+        encoded = json.dumps(snap, ensure_ascii=False, separators=(",", ":"))
+        out_arg = (args.output or "").strip()
+        if out_arg == "-":
+            print(encoded)
+        else:
+            if out_arg:
+                dest = Path(out_arg).expanduser()
+                if dest.exists() and dest.is_dir():
+                    stem = _safe_snapshot_stem(snap["device_name"], snap["device_id"])
+                    dest = dest / f"codeburn-{stem}-{datetime.now().strftime('%Y%m%d')}.json"
+            else:
+                stem = _safe_snapshot_stem(snap["device_name"], snap["device_id"])
+                dest = Path.cwd() / f"codeburn-{stem}-{datetime.now().strftime('%Y%m%d')}.json"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_suffix(".json.tmp")
+            tmp.write_text(encoded + "\n", encoding="utf-8")
+            os.replace(tmp, dest)
+            size_kb = dest.stat().st_size / 1024.0
+            dr = f"{snap['date_range'][0]} ~ {snap['date_range'][1]}" if len(snap["date_range"]) == 2 else "无数据"
+            s = snap["summary"]
+            tools_str = ", ".join(f"{k}:{fmt_tokens(v)}" for k, v in s["by_tool"].items()) or "无"
+            print(
+                f"已导出设备快照：{dest} ({size_kb:.1f} KB)\n"
+                f"  设备：{snap['device_name']} (id={snap['device_id']})\n"
+                f"  范围：{dr}（{s['days']} 天，{s['rows']} 条记录，总计 {fmt_tokens(s['total_tokens'])} tokens）\n"
+                f"  分工具：{tools_str}",
+                file=sys.stderr,
+            )
         return
 
     eng = UsageEngine()

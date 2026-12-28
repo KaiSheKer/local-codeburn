@@ -13,6 +13,7 @@ HOME = Path.home()
 DATA_DIR = HOME / ".gemini" / "antigravity" / "plugin_data" / "local-codeburn"
 CONFIG_PATH = DATA_DIR / "config.json"
 RUNTIME_STATE_PATH = DATA_DIR / "runtime.json"
+IMPORTS_DIR = DATA_DIR / "imports"
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "bar_enabled": True,

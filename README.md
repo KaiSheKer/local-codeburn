@@ -111,6 +111,42 @@ python3 src/engine.py --json --range month --rebuild-cache
 
 ---
 
+## 合并另一台 Mac 的用量历史
+
+支持把其他 Mac 的历史用量导出为几十 KB 的纯数字汇总 JSON（不含任何对话文本或项目路径），直接合并进本机全局总账。
+
+**第 1 步：在另一台 Mac 上导出快照**（无需完整安装插件，直接克隆仓库或单拷 `src/engine.py` 即可运行）：
+
+```bash
+# 方式 A：未安装过本仓库时，直接下载单文件导出到桌面
+curl -fsSL https://raw.githubusercontent.com/KaiSheKer/local-codeburn/main/src/engine.py -o /tmp/codeburn_export.py \
+  && python3 /tmp/codeburn_export.py --export-device -o ~/Desktop/other-mac.json \
+  && rm -f /tmp/codeburn_export.py
+
+# 方式 B：已安装本插件时直接运行
+python3 ~/.gemini/config/plugins/local-codeburn/src/engine.py --export-device -o ~/Desktop/other-mac.json
+```
+
+**第 2 步：把 `other-mac.json` AirDrop 或拷贝到主力 Mac，然后导入：**
+
+```bash
+python3 ~/.gemini/config/plugins/local-codeburn/src/engine.py --import-device ~/Downloads/other-mac.json
+```
+
+导入后 15–30 秒内菜单栏与 Web 看板会自动合并生效，且具备三项防重保护：
+- **独立于本地缓存**：存放在 `~/.gemini/antigravity/plugin_data/local-codeburn/imports/`，点击「重建缓存」不会清掉已导入的历史；
+- **重复更新不双算**：以后在另一台 Mac 重新导出并再次 `--import-device` 时，按设备 ID 自动覆盖旧快照；误导入本机快照会自动拦截/跳过；
+- **导出不回环**：`--export-device` 仅导出本机原始日志，不包含 `imports/` 里的其他设备数据。
+
+查看或移除已导入设备：
+
+```bash
+python3 ~/.gemini/config/plugins/local-codeburn/src/engine.py --list-imports
+python3 ~/.gemini/config/plugins/local-codeburn/src/engine.py --remove-import <设备名或文件名>
+```
+
+---
+
 ## 目录结构
 
 ```text

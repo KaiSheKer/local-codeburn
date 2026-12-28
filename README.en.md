@@ -109,6 +109,42 @@ Build only the menu bar app:
 
 ---
 
+## Merge History from Another Mac
+
+You can export usage history from another Mac as a tiny (~50–100 KB) aggregated JSON snapshot containing only `(date, tool, model)` counts (zero prompts or transcripts) and merge it into your primary Mac's unified ledger.
+
+**Step 1 — Export on the other Mac** (`src/engine.py` runs standalone with zero dependencies):
+
+```bash
+# Without installing the plugin: download engine.py temporarily and export to Desktop
+curl -fsSL https://raw.githubusercontent.com/KaiSheKer/local-codeburn/main/src/engine.py -o /tmp/codeburn_export.py \
+  && python3 /tmp/codeburn_export.py --export-device -o ~/Desktop/other-mac.json \
+  && rm -f /tmp/codeburn_export.py
+
+# Or if local-codeburn is already installed:
+python3 ~/.gemini/config/plugins/local-codeburn/src/engine.py --export-device -o ~/Desktop/other-mac.json
+```
+
+**Step 2 — AirDrop / copy `other-mac.json` to your primary Mac and import:**
+
+```bash
+python3 ~/.gemini/config/plugins/local-codeburn/src/engine.py --import-device ~/Downloads/other-mac.json
+```
+
+Merged totals appear automatically in both `CodeBurnBar` and the Web dashboard within 15–30 seconds:
+- Stored under `~/.gemini/antigravity/plugin_data/local-codeburn/imports/` (preserved across cache rebuilds).
+- Deduplicated by `device_id`: re-importing an updated export replaces the older file automatically, and importing the same Mac's own snapshot is blocked.
+- `--export-device` exports local-only logs (excluding `imports/`) to prevent feedback loops.
+
+Manage imported snapshots:
+
+```bash
+python3 ~/.gemini/config/plugins/local-codeburn/src/engine.py --list-imports
+python3 ~/.gemini/config/plugins/local-codeburn/src/engine.py --remove-import <name-or-file>
+```
+
+---
+
 ## Uninstall
 
 ```bash
