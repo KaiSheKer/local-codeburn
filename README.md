@@ -7,7 +7,7 @@
 100% 本地离线运行的跨工具 AI Token 与费用统计看板，零第三方 Python 依赖，仅监听 `127.0.0.1`。
 
 一套本地引擎同时驱动三个入口：
-- **macOS 原生菜单栏常驻应用（`CodeBurnBar`）**：SwiftUI + AppKit Liquid Glass 浮层，实时展示今日/7 天/本月/全量消耗、各 Agent 订阅窗口额度、分模型排行和历史活跃热力图。
+- **macOS 原生菜单栏常驻应用（`CodeBurnBar`）**：SwiftUI + AppKit Liquid Glass 浮层，实时展示今日/7 天/本月/全量消耗、各 Agent 订阅窗口额度、分模型排行，以及支持热力图 / 折线图（含 MA7 均线与线性/对数纵轴）/ 柱状图切换的历史活跃卡片。
 - **Web 大屏看板 & Antigravity 右侧边栏插件**：总览、分模型明细、趋势图、每日钻取、CSV/JSON 导出与自定义单价配置。
 - **命令行与 SwiftBar 输出**：支持直接从终端输出 JSON 快照、分 Agent 额度 JSON 或 SwiftBar 格式。
 
@@ -32,7 +32,7 @@
 - **增量 SQLite 缓存**：在 `~/Library/Caches/CodeBurn/local-codeburn-v1.sqlite`（WAL 模式）按文件 `mtime + size` 增量缓存，热刷新约 20–50ms，历史文件后台分批回填。
 - **分模型折算花费**：优先读取 `~/.cache/codeburn/litellm-pricing.json`，叠加内置官方单价兜底，也支持在 Web 设置页为任意新模型配置自定义单价（`custom_pricing`）。
 - **各 Agent 额度面板**：在菜单栏 2×2 卡片同屏查看 Antigravity（7d/3P）、Claude（5h/7d）、Codex（7d）订阅窗口余量与 WorkBuddy 月度预算进度。
-- **历史 Token 活跃热力图**：自动对齐到本机最早有记录的日期起绘（跨年最多回溯 53 周），悬停看单日明细，点击跳转对应日期的 Web 看板。
+- **多视图历史活跃卡片**：支持 `热力图 / 折线图 / 柱状图` 三种视图切换与 `7天 / 30天 / 90天 / 本月 / 全部` 范围筛选，以及 `Token / 花费 / 次数` 指标切换；折线图内置 7 日均线（MA7）和智能线性/对数纵轴（防极端尖峰压平曲线），柱状图在 `90天 / 全部` 下自动按周聚合，悬停看明细、点击跳转对应日期的 Web 看板。
 - **独立或插件双模式运行**：既可以作为 Antigravity Sidecar 插件常驻右侧栏，也可以直接运行 `src/server.py` 独立启动本地 Web 服务；Antigravity 关闭时 `CodeBurnBar` 自动回退直调 `engine.py`。
 
 ---

@@ -7,7 +7,7 @@
 A 100% local, offline, zero-dependency AI token & cost telemetry suite bound strictly to `127.0.0.1`.
 
 One shared SQLite-cached Python engine powers three interfaces:
-- **Native macOS Menu Bar App (`CodeBurnBar`)**: SwiftUI + AppKit Liquid Glass popover displaying today / 7d / month / all-time usage, per-agent subscription quotas, per-model breakdown, and an interactive activity heatmap.
+- **Native macOS Menu Bar App (`CodeBurnBar`)**: SwiftUI + AppKit Liquid Glass popover displaying today / 7d / month / all-time usage, per-agent subscription quotas, per-model breakdown, and a multi-view history card (Heatmap / Line + MA7 / Bar).
 - **Web Dashboard & Antigravity Side Panel**: Overview, per-model table, trends, daily drill-down, CSV/JSON export, and custom pricing editor.
 - **CLI & SwiftBar Output**: Direct JSON snapshots, quota JSON, or SwiftBar output from `src/engine.py`.
 
@@ -32,7 +32,7 @@ All logs are read locally in read-only mode. No prompts, transcripts, or telemet
 - **Incremental SQLite WAL cache**: Caches parsed file summaries by `(mtime, size)` at `~/Library/Caches/CodeBurn/local-codeburn-v1.sqlite` (~20–50ms warm refresh, background history backfill).
 - **Per-model cost estimation**: Reads `~/.cache/codeburn/litellm-pricing.json` if present, falls back to built-in model rates, and supports per-model overrides (`custom_pricing`) in Settings.
 - **Per-agent quota grid**: 2×2 menu bar card tracking Antigravity (7d/3P), Claude (5h/7d), Codex (7d), and WorkBuddy monthly budget.
-- **Dynamic contribution heatmap**: Starts automatically from your earliest tracked active day (capped at 53 weeks), with per-day hover breakdown and click-through to the Web dashboard.
+- **Multi-view history card**: Switch between Heatmap, Line (with 7-day moving average and smart Linear/Log Y-axis for outlier spikes), and Bar (daily for short windows, auto-aggregated weekly for 90d / All) across `7d / 30d / 90d / Month / All` ranges and `Token / Cost / Calls` metrics, with hover inspection and click-through to the Web dashboard.
 - **Works with or without Antigravity**: Runs as an Antigravity `AUX_PANE` sidecar plugin or as a standalone local HTTP server; `CodeBurnBar` automatically falls back to direct `engine.py` execution when the sidecar is not running.
 
 ---
